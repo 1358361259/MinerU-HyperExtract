@@ -7,12 +7,12 @@
 *Zero-Error One-Shot Prep · Decoupled Cloud/Local Dual-Pool Parallelism · 500-DPI PDF-Native Figure Engine · Publication Markdown Quality Gate*
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![PyMuPDF](https://img.shields.io/badge/Engine-PyMuPDF%20%2B%20Poppler-059669)](#核心技术亮点)
-[![DPI](https://img.shields.io/badge/Figures-500%20DPI%20Publication--Grade-2563EB)](#实测效果对比raw-mineru-vs-mineru-hyperextract)
-[![Tests](https://img.shields.io/badge/Tests-51%2F51%20Passing-16A34A)](#快速开始与安装)
+[![PyMuPDF](https://img.shields.io/badge/Engine-PyMuPDF%20%2B%20Poppler-059669)](#-双池解耦并行架构)
+[![DPI](https://img.shields.io/badge/Figures-500%20DPI%20Publication--Grade-2563EB)](#-实测效果对比raw-mineru-vs-mineru-hyperextract)
+[![Tests](https://img.shields.io/badge/Tests-51%2F51%20Passing-16A34A)](#-快速开始与安装)
 [![License](https://img.shields.io/badge/License-MIT-slate)](./LICENSE)
 
-[核心对比](#-为什么选择-mineru-hyperextract) · [实测对比截图](#-实测效果对比raw-mineru-vs-mineru-hyperextract) · [双池并行架构](#-双池解耦并行架构) · [顶刊实测基准](#-13-篇顶刊文献实测基准) · [快速开始](#-快速开始与安装)
+[核心对比](#-为什么选择-mineru-hyperextract) · [实测对比截图](#-实测效果对比raw-mineru-vs-mineru-hyperextract) · [Markdown 精准修复](#-学术-markdown-深度准确性保障图号不乱--符号表精准--不漏字母) · [多出版社适配](#-主流学术出版社版面全适配) · [双池并行架构](#-双池解耦并行架构) · [顶刊实测基准](#-13-篇顶刊文献实测基准) · [快速开始](#-快速开始与安装)
 
 </div>
 
@@ -59,11 +59,57 @@
 
 ![Misclassified Infographic Recovery](./assets/compare_misclassified_tang.png)
 
-### 4. 独占交付物：真矢量 + 2× HiDPI 全局图表总览卡
+### 4. Markdown 精准修复、符号表重建与图号保序（*Brambati* · *Liang* · *Zhang* · *Tang* · *Zhong*）
+
+原始 MinerU 常将 `Nomenclature` 挤成损坏的一整行、把跨行词撕裂成 `alu minum`/`speci mens`、漏识标题或图注导致图号缺失/乱序；**MinerU HyperExtract** 基于源 PDF 文本坐标双向校对，自动重构 `Nomenclature` 表格与损坏希腊符号、消除断词与漏字、保序匹配全篇与跨页续图：
+
+![Markdown Accuracy, Nomenclature Recovery & Figure Order Comparison](./assets/compare_markdown_quality.png)
+
+### 5. 独占交付物：真矢量 + 2× HiDPI 全局图表总览卡
 
 每处理一篇文献，均自动产出一份可直接审阅/打印的 `figures_overview.pdf` 与 `figures_overview.jpg`（含论文标题、去噪作者/单位/期刊横幅、页码徽章与富文本 LaTeX 数学公式题注渲染）：
 
 ![Exclusive Figures Overview Deliverable](./assets/overview_showcase.jpg)
+
+---
+
+## 🧠 学术 Markdown 深度准确性保障（图号不乱 · 符号表精准 · 不漏字母）
+
+区别于传统解析只追求“能转出 `.md`”，**MinerU HyperExtract** 内置两套独立门禁引擎——[markdown_rewrite.py](./scripts/mineru_fig/markdown_rewrite.py) 与 [markdown_clean.py](./scripts/mineru_fig/markdown_clean.py)，以**源 PDF 文本与几何坐标作为真值基准**，系统修复云端 VLM 提取的各类隐蔽错误：
+
+### 1. 严格图号保序、永不串号或乱序
+- **主图注硬边界 & 拆行引用防护**：正文段落中被超链接打断的引用（如换行后出现的 `Fig. 7`）不会劫持真实图注；各图严格锁定自身位置与顺序。
+- **跨页续图按页独立队列编号**：支持 `Fig. 7 (Continued.)`、`Fig. 6 Continued` 等跨 2–3 页甚至更多页的续图按实际页序独立拆分映射（`-p12.png` → `-cont-p13.png` → `-cont2-p14.png`），绝不覆盖或少提。
+- **OCR 错别标点与 VLM 漏注自愈**：兼容 OCR 将句点误识为逗号的 `Fig, 12` 标题；遇到 VLM 漏识别图注但页内存在图片块时（如 *Zhang 2026* Fig. 2）或无前缀图注时（如 *Wiley* 无 `Figure` 前缀图注），自动按页精准归因并补全图注与图片。
+- **`placementAudit` 强制门禁验收**：每篇提取完成后严格核验 `unplacedLabels == []`、`duplicateLabels == []`、`misplacedLabels == []`、`residualRawImages == 0`、`orphanSubpanelLines == 0`、`residualChartLegendLines == 0`，全部归零才允许清理中间文件并返回 `rc = 0`。
+
+### 2. `Nomenclature`（符号表）精准识别与重构
+- **全格式坐标重建**：无论原文是规范分栏、**被 MinerU 压扁成单一长行的 `Nomenclature G ...`**（如 *Brambati 2024*），还是纯文本/中文物理量符号列表，均可回溯源 PDF 的 `(x, y)` 文本框几何，自动还原为结构清晰的 `## Nomenclature` Markdown 表格。
+- **损坏希腊字母从源 PDF 挽救**：当云端 OCR 把特殊字体希腊符号误识为 `G ` 或错字母（如实测中将 `G ` 精确还原为 `λ`、将 `$\pi$` 还原为 `Π`），引擎直接对照源 PDF 字形编码修复；13 篇文献实测累计高精度重构 **38 条**符号表条目。
+
+### 3. 不漏字母、不断词、不丢上下标与公式标号
+- **PDF 核验 + 词典护栏断行修复**：精准拼接跨行或排版撕裂产生的词内空格与多余连字符（13 篇实测无误伤修复 **96 处**，如 `alu minum` → `aluminum`、`de gree` → `degree`、`heat trans fer` → `heat transfer`、`speci mens` → `specimens`、`geometri cally` → `geometrically`、`arti ficial` → `artificial`），同时完整保护合法英文复合连字符词。
+- **截断章节标题与文字漏失校验**：对比源 PDF 标题行自动补齐 VLM 偶发吞掉的首/尾字母（`repairedHeadings`），并修复数值区间被吞掉的破折号（如 `42549 42560` → `42549–42560`）。
+- **表格净化与图内嵌表保护**：自动将普通 HTML `<table>` 转为洁净的 GFM Markdown 表格（13 篇实测安全转换 **37 张**），面对含复杂 LaTeX 宏（`\overline` 等）或复杂合并单元格表格自动启用防破坏保留机制；若表内嵌入 `<img>` 缩略图，自动无损迁移至 `figure_crops/table_images/`。
+- **表格单位上标 & 化学/工程下标保护**：修复 `m^2`、`W/(m^2·K)`、`kg/m^3` 等表格单位上标、孤立下标以及 Symbol 字体 PUA 私用区乱码（`\ue923`、`\uf02d` 等），并通过 `suspectedDroppedSubscripts` 提示潜在漏下标风险。
+- **公式标号与缺图兜底**：保护多行 `\begin{align}` 各行独立 `\tag{N}`；将脱落成孤立行 `(5)`/`(22)` 且紧邻前置 `$$...$$` 的公式编号自动回贴为 `\tag{N}`；若遇到云端 VLM 整行漏识宽公式，**自动以高 DPI 从源 PDF 切出 `missing_eq_<N>_p<P>.png`**，不丢失任何关键公式推导。
+
+---
+
+## 🏛️ 主流学术出版社版面全适配
+
+经过多轮跨学科、多期刊真实顶刊 PDF 回归打磨，**MinerU HyperExtract** 已原生兼容并测试覆盖以下主流出版社与排版规范：
+
+| 出版社 / 期刊体系 | 已实测代表期刊 | 核心版面难点与专属适配能力 |
+| :--- | :--- | :--- |
+| **Elsevier / ScienceDirect** | *Appl. Therm. Eng.*, *Int. J. Heat Mass Transf.*, *Chem. Eng. Sci.* | 双栏紧邻互防串栏、光栅照片与矢量曲线混排自动合并、OCR `Fig, N` 兼容、单行/多栏 Nomenclature 重构 |
+| **AIP Publishing** | *Physics of Fluids*, *Appl. Phys. Lett.* | 侧边或**悬挂缩进（hanging-indent）**多行图注防截断、3 页以上 `FIG. N (Continued.)` 按页独立拆分、VLM 漏图注页级回补 |
+| **ASME** | *J. Therm. Sci. Eng. Appl.* | 自动过滤页面右侧旋转竖排长水印（防止污染邻近公式与图注）、超长合字 `fl` 干扰下的图注字高鲁棒中位数判定 |
+| **Springer / Nature / Cell Press** | *J. Therm. Sci.*, *Nature*, *Neuron* | 原生支持 **Extended Data / Supplementary / Appendix Figure** 独立命名空间、侧边栏图注窗口、16 项及以上编号图示键防误判 |
+| **Wiley** | *Advanced Science* | 支持 `FIGURE 1` 全大写无标点图注、**无前缀图注**自动识别还原与多栏图文对齐 |
+| **Cambridge University Press** | *J. Fluid Mech.* | 极密公式符号表/图注内自定义字体空缺容错、双栏宽表与高密度多子图边界精准锁死 |
+| **MDPI** | *Energies* 等 | **页边行数（line numbers）与期刊角标/水印徽标**自动屏蔽剥离，杜绝文字框被误判为图元或裁入正文 |
+| **IEEE & 中文期刊 / 学位论文** | IEEE / CNKI 中文核心期刊 | 全大写 `FIGURE N` 与中文 `图 1` / 中文标点/中文符号表全面兼容；预检自动判别中英文（`en`/`ch`）与扫描件强制 `--ocr` |
 
 ---
 
