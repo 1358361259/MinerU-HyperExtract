@@ -103,7 +103,7 @@
 | 出版社 / 期刊体系 | 已实测代表期刊 | 核心版面难点与专属适配能力 |
 | :--- | :--- | :--- |
 | **Elsevier / ScienceDirect** | *Appl. Therm. Eng.*, *Int. J. Heat Mass Transf.*, *Chem. Eng. Sci.* | 双栏紧邻互防串栏、光栅照片与矢量曲线混排自动合并、OCR `Fig, N` 兼容、单行/多栏 Nomenclature 重构 |
-| **AIP Publishing** | *Physics of Fluids*, *Appl. Phys. Lett.* | 侧边或**悬挂缩进（hanging-indent）**多行图注防截断、3 页以上 `FIG. N (Continued.)` 按页独立拆分、VLM 漏图注页级回补 |
+| **AIP Publishing** | *Physics of Fluids*, *Appl. Phys. Lett.* | 侧边或 <strong>悬挂缩进（hanging-indent）</strong> 多行图注防截断、3 页以上 `FIG. N (Continued.)` 按页独立拆分、VLM 漏图注页级回补 |
 | **ASME** | *J. Therm. Sci. Eng. Appl.* | 自动过滤页面右侧旋转竖排长水印（防止污染邻近公式与图注）、超长合字 `fl` 干扰下的图注字高鲁棒中位数判定 |
 | **Springer / Nature / Cell Press** | *J. Therm. Sci.*, *Nature*, *Neuron* | 原生支持 **Extended Data / Supplementary / Appendix Figure** 独立命名空间、侧边栏图注窗口、16 项及以上编号图示键防误判 |
 | **Wiley** | *Advanced Science* | 支持 `FIGURE 1` 全大写无标点图注、**无前缀图注**自动识别还原与多栏图文对齐 |
