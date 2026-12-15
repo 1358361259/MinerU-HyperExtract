@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./assets/logo.svg" width="112" height="112" alt="MinerU HyperExtract Logo" />
+
 # MinerU HyperExtract
 
 **面向科研文献与复杂 PDF 的高并发全链路精准提取引擎**
