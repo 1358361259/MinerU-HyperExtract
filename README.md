@@ -214,18 +214,16 @@ python -B scripts/test_mineru_pipeline.py
 3. **表格内嵌图片保真目录（`figure_crops/table_images/*`）**：当论文表格中含有 3D 结构图、实物照片或化学分子式缩略图时（如实测 *Liang 2023* Table 1），自动无损迁出并持久化引用路径，清理原始 `images/` 后表格插图依然清晰可用、绝不破图；
 4. **全局图表总览卡（`figure_crops/figures_overview.pdf` + `figures_overview.jpg`）**：同步交付真矢量可无限放大 PDF 与 2× HiDPI 审阅大图（含去噪论文标题、作者/单位/期刊横幅、页码徽章与 LaTeX 数学上下标题注）。
 
-以下为真实文献 *Liang et al. (Int. J. Heat Mass Transf. 2023)* 的**完整交付实景**（含精修 Markdown、带 3 张 `table_images/` 缩略图的 Table 1、自动转正的 GFM Table 2、14 张 500-DPI 独立插图及 14 图矢量总览卡，51 个原始散碎文件已自动清理）：
-
-![Final Deliverables Showcase](./assets/deliverable_showcase.png)
+最终输出的交付文件夹结构一目了然（仅保留以下成品）：
 
 ```text
 <paper_parsed>/
-├── <paper>.md                      # 清洗并核验图注、符号表、GFM 表、表内嵌图路径与公式标号的最终稿
+├── <paper>.md                 # 精修终稿（图号保序 · 符号表 · GFM 表 · 公式标号）
 └── figure_crops/
-    ├── figure-1-p3.png             # 500-DPI 出版级精准插图（含跨页续图 -cont-p*.png 等）
-    ├── figures_overview.pdf        # 真矢量科研图表总览卡（可无限放大检索）
-    ├── figures_overview.jpg        # 2× HiDPI 审阅总览大图
-    └── table_images/               # 论文表格内嵌图保真目录（自动保留 Primitive/Gyroid/S-D 等表内缩略图）
+    ├── figure-1-p3.png        # 500-DPI 精准插图（含跨页续图 -cont-p*.png）
+    ├── figures_overview.pdf   # 真矢量科研图表总览卡
+    ├── figures_overview.jpg   # 2× HiDPI 审阅总览大图
+    └── table_images/          # 表格内嵌图片保真目录（表内含图时自动生成）
 ```
 
 <details>
