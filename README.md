@@ -12,13 +12,13 @@
 [![Tests](https://img.shields.io/badge/Tests-51%2F51%20Passing-16A34A)](#-快速开始与安装)
 [![License](https://img.shields.io/badge/License-MIT-slate)](./LICENSE)
 
-[核心对比](#-为什么选择-mineru-hyperextract) · [实测对比截图](#-实测效果对比raw-mineru-vs-mineru-hyperextract) · [Markdown 精准修复](#-学术-markdown-深度准确性保障图号不乱--符号表精准--不漏字母) · [多出版社适配](#-主流学术出版社版面全适配) · [双池并行架构](#-双池解耦并行架构) · [顶刊实测基准](#-13-篇顶刊文献实测基准) · [快速开始](#-快速开始与安装)
+[核心对比](#-为什么选择-mineru-hyperextract) · [实测对比截图](#-实测效果对比raw-mineru-vs-mineru-hyperextract) · [Markdown 精准修复](#-学术-markdown-深度准确性保障图号不乱--符号表精准--不漏字母) · [多出版社适配](#-主流学术出版社版面全适配) · [最终交付物](#-最终交付物一览开箱即用零冗余文件) · [双池并行架构](#-双池解耦并行架构) · [顶刊实测基准](#-13-篇顶刊文献实测基准) · [快速开始](#-快速开始与安装)
 
 </div>
 
 ---
 
-**MinerU HyperExtract** 是基于 [`mineru-open-api`](https://github.com/opendatalab/MinerU-Ecosystem/tree/main/cli) 构建的高阶学术文献提取与 AI Agent Skill。它解决了原生云端提取在**网络代理拦截、前置准备报错、子图切碎漏图、公式/符号表损坏以及多篇串行低效**上的全部痛点——直接从源 PDF 几何层与像素渲染层以 **500 DPI** 重建完整复合插图，并与云端解析**双池并行流水线**无缝融合，交付开箱即用的学术 Markdown、高保真插图、矢量图表总览卡与自动质检报告。
+**MinerU HyperExtract** 是基于 [`mineru-open-api`](https://github.com/opendatalab/MinerU-Ecosystem/tree/main/cli) 构建的高阶学术文献提取与 AI Agent Skill。它解决了原生云端提取在**网络代理拦截、前置准备报错、子图切碎漏图、公式/符号表损坏以及多篇串行低效**上的全部痛点——直接从源 PDF 几何层与像素渲染层以 **500 DPI** 重建完整复合插图，并与云端解析**双池并行流水线**无缝融合，**最终为每篇文献一次性干净交付“精修学术 Markdown + 500-DPI 独立插图集 + 表格内嵌缩略图保真目录（`table_images/`）+ 真矢量/HiDPI 全局图表总览卡”，并通过全部门禁审计后自动清理一切中间垃圾文件。**
 
 ---
 
@@ -203,18 +203,27 @@ python -B scripts/test_mineru_pipeline.py
 
 ---
 
-## 📦 交付目录与项目结构
+## 📦 最终交付物一览（开箱即用，零冗余文件）
 
-每篇论文完成后默认仅保留洁净、立即可用的核心交付物（临时 `images/` 与冗余 `<stem>.json` 自动清理）：
+运行完成后，**MinerU HyperExtract** 为每篇文献精准交付以下 **4 类可直接使用的核心成果**（仅当 `missingCount == 0` 且 `placementAudit.ok == true` 时自动清理冗余 `images/` 与 `<stem>.json`；若遇云端漏识的极宽公式，会额外留存高清 `missing_eq_<N>_p<P>.png` 供补录）：
+
+1. **洁净精修学术 Markdown（`<paper>.md`）**：已完成图号严格保序绑定、`Nomenclature` 符号表重建、常规 HTML 表转 GFM、断词/漏字/公式 `\tag{N}` 修复，且带图表格中的 `<img src>` 路径已重写为持久化路径；
+2. **500-DPI 出版级精准插图集（`figure_crops/figure-*.png`）**：按自然图号与页码（含跨页续图 `-cont-p*.png` / `-cont2-p*.png`）命名，完整保留多子图面板与矢量坐标轴细节；
+3. **表格内嵌图片保真目录（`figure_crops/table_images/*`）**：当论文表格中含有 3D 结构图、实物照片或化学分子式缩略图时（如实测 *Liang 2023* Table 1），自动无损迁出并持久化引用路径，清理原始 `images/` 后表格插图依然清晰可用、绝不破图；
+4. **全局图表总览卡（`figure_crops/figures_overview.pdf` + `figures_overview.jpg`）**：同步交付真矢量可无限放大 PDF 与 2× HiDPI 审阅大图（含去噪论文标题、作者/单位/期刊横幅、页码徽章与 LaTeX 数学上下标题注）。
+
+以下为真实文献 *Liang et al. (Int. J. Heat Mass Transf. 2023)* 的**完整交付实景**（含精修 Markdown、带 3 张 `table_images/` 缩略图的 Table 1、自动转正的 GFM Table 2、14 张 500-DPI 独立插图及 14 图矢量总览卡，51 个原始散碎文件已自动清理）：
+
+![Final Deliverables Showcase](./assets/deliverable_showcase.png)
 
 ```text
 <paper_parsed>/
-├── <paper>.md                      # 清洗并核验图注、公式标号、三线表与 Nomenclature 的最终稿
+├── <paper>.md                      # 清洗并核验图注、符号表、GFM 表、表内嵌图路径与公式标号的最终稿
 └── figure_crops/
-    ├── figure-1-p3.png             # 500-DPI 出版级精准插图（含跨页续图 -cont2-p14.png 等）
+    ├── figure-1-p3.png             # 500-DPI 出版级精准插图（含跨页续图 -cont-p*.png 等）
     ├── figures_overview.pdf        # 真矢量科研图表总览卡（可无限放大检索）
     ├── figures_overview.jpg        # 2× HiDPI 审阅总览大图
-    └── table_images/               # （若文内 HTML 表格嵌入了缩略图时自动保真留存）
+    └── table_images/               # 论文表格内嵌图保真目录（自动保留 Primitive/Gyroid/S-D 等表内缩略图）
 ```
 
 <details>
