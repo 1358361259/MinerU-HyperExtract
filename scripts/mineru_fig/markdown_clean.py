@@ -70,12 +70,15 @@ _NOMENCLATURE_HEADING_RE = re.compile(
 )
 _NOMENCLATURE_SUBGROUP_RE = re.compile(
     r"^(?:Greek\s+(?:symbols?|letters?)|Latin\s+(?:symbols?|letters?)|Roman\s+(?:symbols?|letters?)|"
+    r"Subscripts?\s*/\s*Superscripts?|Superscripts?\s*/\s*Subscripts?|"
     r"Subscripts?|Superscripts?|Abbreviations?|Acronyms?|"
     r"Dimensionless\s+(?:numbers?|groups?)|Non-?dimensional\s+numbers?|Indices)$",
     re.I,
 )
 _NOMENCLATURE_PLAIN_GROUP_RE = re.compile(
-    r"^(?:Subscripts?|Superscripts?|Abbreviations?|Acronyms?|Indices)$", re.I
+    r"^(?:Subscripts?\s*/\s*Superscripts?|Superscripts?\s*/\s*Subscripts?|"
+    r"Subscripts?|Superscripts?|Abbreviations?|Acronyms?|Indices)$",
+    re.I,
 )
 _POST_NOMENCLATURE_STOP_RE = re.compile(
     r"^(?:CRediT\b|Declaration\s+of\s+competing|Competing\s+interests?\b|"
@@ -88,9 +91,142 @@ _NOMENCLATURE_ACCENT_MAP: dict[str, str] = {
     "¯": r"\overline",
     "˜": r"\tilde",
     "ˆ": r"\hat",
+    "^": r"\hat",
     "→": r"\vec",
     "¨": r"\ddot",
 }
+_CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_LEGACY_SYMBOL_GARBLE_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f]|ð[^)\n]{1,16}Þ|¼\s*[A-Za-z0-9½]|½\s*\d|\bi\s+5\s+j\b"
+)
+_GARBLED_EQ_TAG_RE = re.compile(r"^ð\s*(\d+[a-z]?)\s*Þ$")
+_BROKEN_SCI_EXP_RE = re.compile(
+    r"(\$\s*[^$\n]{1,60}?\\times\s*1\s*0\s*)\^\s*\{\s*-\s*\}\s*\$\s*0?\s*<sup>\s*-?(\d+)\s*</sup>"
+)
+
+
+def _sanitize_legacy_control_chars(text: str) -> str:
+    """Repair common legacy Elsevier PDF control-byte substitutions and strip stray control chars."""
+    if not text or not _CTRL_CHAR_RE.search(text):
+        return text
+    s = re.sub(r"\x03(?=C\b)", "°", text)
+    s = re.sub(r"\x04(?=\d)", "-", s)
+    s = re.sub(r"\x07(?=\s*\d)", "~", s)
+    return _CTRL_CHAR_RE.sub("", s)
+
+
+def _count_body_prose_words(lines: list[str]) -> int:
+    """Count words in running body-prose paragraphs (excludes tables, divs, math blocks, images, and short rows)."""
+    total = 0
+    in_fence = False
+    in_math = False
+    in_div = False
+    for ln in lines:
+        s = ln.strip()
+        if not s:
+            continue
+        if s.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if s.lower().startswith("<div"):
+            in_div = True
+            continue
+        if in_div:
+            if s.lower() == "</div>":
+                in_div = False
+            continue
+        if s == "$$":
+            in_math = not in_math
+            continue
+        if in_math or (s.startswith("$$") and s.endswith("$$") and len(s) > 4):
+            continue
+        if s.startswith(("#", "|", "![", "<table", "<tr", "<td")):
+            continue
+        # Exclude flattened Nomenclature paragraphs (math/unit-heavy symbol lists with no multi-sentence prose).
+        if re.search(r"\$_\s*\{[^}]+\}\$", s) and ". " not in s:
+            continue
+        math_spans = len(re.findall(r"\$[^$\n]+\$", s))
+        unit_parens = len(re.findall(r"\([A-Za-z0-9/·•⋅μ°%\-\^<> ]{1,20}\)", s))
+        if (math_spans >= 3 or unit_parens >= 3) and ". " not in s:
+            continue
+        words = re.findall(r"[A-Za-z]{2,}", s)
+        cjk = len(re.findall(r"[\u4e00-\u9fff]", s))
+        if len(words) >= 12 or cjk >= 20:
+            total += len(words) + cjk
+    return total
+
+
+def _audit_katex_syntax(lines: list[str]) -> list[dict[str, Any]]:
+    """Fast local KaTeX syntax gate catching errors that break Markdown math rendering."""
+    errors: list[dict[str, Any]] = []
+    in_fence = False
+    in_display = False
+    disp_start = 0
+    disp_buf: list[str] = []
+
+    def _check_math_body(body: str, line_no: int) -> None:
+        if len(errors) >= 30:
+            return
+        if _CTRL_CHAR_RE.search(body):
+            errors.append({"line": line_no, "issue": "control character inside math", "snippet": body[:100]})
+            return
+        if re.search(r"(?<!\\)(?:\^_|_\^)", body):
+            errors.append({"line": line_no, "issue": "missing group after '^' or '_'", "snippet": body[:100]})
+            return
+        if re.search(r"(?<!\\)[\^_]\s*\{\s*\}", body):
+            errors.append({"line": line_no, "issue": "empty superscript/subscript group", "snippet": body[:100]})
+            return
+        if re.search(r"(?<!\\)[\^_]\s*$", body.strip()):
+            errors.append({"line": line_no, "issue": "trailing bare '^' or '_'", "snippet": body[:100]})
+            return
+        # Check brace balance ignoring escaped \{ and \}.
+        stripped_esc = re.sub(r"\\[{}]", "", body)
+        if stripped_esc.count("{") != stripped_esc.count("}"):
+            errors.append({"line": line_no, "issue": "unbalanced curly braces in math", "snippet": body[:100]})
+
+    for idx, ln in enumerate(lines):
+        if len(errors) >= 30:
+            break
+        st = ln.strip()
+        if st.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if st == "$$":
+            if not in_display:
+                in_display = True
+                disp_start = idx + 1
+                disp_buf = []
+            else:
+                _check_math_body("\n".join(disp_buf), disp_start)
+                in_display = False
+                disp_buf = []
+            continue
+        if in_display:
+            disp_buf.append(ln)
+            continue
+        if st.startswith("$$") and st.endswith("$$") and len(st) > 4:
+            _check_math_body(st[2:-2], idx + 1)
+            continue
+        # Remove inline code spans `...` and escaped \$ before scanning inline $...$.
+        no_code = re.sub(r"`[^`\n]+`", "", ln)
+        no_esc = re.sub(r"\\\$", "", no_code)
+        # Check inline math spans $...$
+        spans = list(re.finditer(r"(?<!\$)\$(?!\$)([^$\n]+?)(?<!\$)\$(?!\$)", no_esc))
+        for m in spans:
+            _check_math_body(m.group(1), idx + 1)
+        # Check for unmatched single '$' after removing matched spans and '$$'.
+        rem = re.sub(r"(?<!\$)\$(?!\$)[^$\n]+?(?<!\$)\$(?!\$)", "", no_esc)
+        rem = rem.replace("$$", "")
+        single_dollars = list(re.finditer(r"\$", rem))
+        if len(single_dollars) % 2 == 1:
+            # Allow standalone currency like '$100' when it's the only stray dollar on the line.
+            if not (len(single_dollars) == 1 and re.match(r"^\d", rem[single_dollars[0].end() :])):
+                errors.append({"line": idx + 1, "issue": "unclosed inline '$' math delimiter", "snippet": st[:100]})
+    return errors
 
 _ORPHAN_SUB_RE = re.compile(r"\$_\s*\{\s*([A-Za-z](?:\s*[A-Za-z0-9]){1,10})\s*\}\$")
 _HYPHEN_SPACE_PAIR_RE = re.compile(r"\b([A-Za-z]{2,})\s+([a-z]{2,})\b")
@@ -619,8 +755,12 @@ def _format_nomenclature_symbol(
     parts: list[str] = []
     has_base = False
     for idx, b in enumerate(main_boxes):
-        raw_t = re.sub(r"\s+", " ", b.text).strip()
-        latex_t = _normalize_inline_math_expr_for_markdown(raw_t)
+        raw_t = _CTRL_CHAR_RE.sub("", re.sub(r"\s+", " ", b.text)).strip()
+        if not raw_t:
+            continue
+        latex_t = _normalize_inline_math_expr_for_markdown(raw_t).strip()
+        if not latex_t:
+            continue
         is_small = len(main_boxes) > 1 and b.rect.height < base_h * 0.88
         b_center_y = b.rect.top + b.rect.height / 2.0
         if has_base and is_small and b.rect.top >= base_top + 2.5:
@@ -637,6 +777,12 @@ def _format_nomenclature_symbol(
             has_base = True
 
     expr = "".join(parts).strip()
+    # Guard against invalid KaTeX tokens (bare '^' or '_' without a braced operand).
+    expr = re.sub(r"([A-Za-z])\^(?=_|\s|$)", r"\\hat{\1}", expr)
+    expr = re.sub(r"[\^_]\s*\{\s*\}", "", expr).strip()
+    if not expr or re.search(r"[\^_]$", expr):
+        plain_fallback = _CTRL_CHAR_RE.sub("", "".join(b.text.strip() for b in ordered)).strip()
+        return plain_fallback.replace("|", r"\|")
 
     if (
         raw_section_text
@@ -671,7 +817,7 @@ def _format_nomenclature_desc(right_boxes: list[TextBox]) -> str:
 
     tokens: list[tuple[str, str, TextBox]] = []
     for b in ordered:
-        txt = re.sub(r"\s+", " ", b.text).strip()
+        txt = _CTRL_CHAR_RE.sub("", re.sub(r"\s+", " ", b.text)).strip()
         if not txt:
             continue
         is_small = b.rect.height < base_h * 0.88
@@ -697,14 +843,18 @@ def _format_nomenclature_desc(right_boxes: list[TextBox]) -> str:
     prev_str = ""
     for kind, txt, first_b, last_b in merged:
         if kind == "sup":
-            clean_sup = txt.replace("−", "-").replace("–", "-").strip()
+            clean_sup = _CTRL_CHAR_RE.sub("", txt.replace("−", "-").replace("–", "-")).strip()
+            if not clean_sup:
+                continue
             piece = f"$^{{{clean_sup}}}$" if len(clean_sup) > 1 else f"$^{clean_sup}$"
             out.append(piece)
             prev_end_box = last_b
             prev_str = piece
             continue
         if kind == "sub":
-            clean_sub = txt.strip()
+            clean_sub = _CTRL_CHAR_RE.sub("", txt).strip()
+            if not clean_sub:
+                continue
             piece = f"$_{{{clean_sub}}}$" if len(clean_sub) > 1 else f"$_{clean_sub}$"
             out.append(piece)
             prev_end_box = last_b
@@ -812,10 +962,14 @@ def _extract_pdf_nomenclature_groups(
     groups: list[dict[str, Any]] = [{"title": None, "entries": []}]
     next_head_prefix = re.sub(r"\s+", " ", next_md_heading).strip().lower()[:24]
     stopped = False
+    raw_garble_hits = 0
 
     for slice_idx, (pnum, cmin, cmax, y_start, explicit_col_left) in enumerate(slices):
         if stopped:
             break
+        has_more_cols_same_page = any(
+            s_pnum == pnum for s_pnum, *_ in slices[slice_idx + 1 :]
+        )
         page = pages[pnum]
         ph = float(page.get("height") or 800.0)
         hdr_bot = float(page.get("header_bottom") or 0.0)
@@ -921,7 +1075,8 @@ def _extract_pdf_nomenclature_groups(
                     groups.append({"title": left_txt, "entries": []})
                     continue
                 if any(len(g["entries"]) > 0 for g in groups):
-                    stopped = True
+                    if not has_more_cols_same_page:
+                        stopped = True
                     break
                 continue
 
@@ -929,10 +1084,14 @@ def _extract_pdf_nomenclature_groups(
                 b.rect.left <= col_left + 20.0 and b.rect.right > desc_left + 35.0
                 for b in left_boxes
             ):
-                stopped = True
+                if not has_more_cols_same_page:
+                    stopped = True
                 break
 
             if left_boxes and right_boxes:
+                raw_row_joined = " ".join(b.text for b in left_boxes + right_boxes)
+                if _LEGACY_SYMBOL_GARBLE_RE.search(raw_row_joined):
+                    raw_garble_hits += 1
                 cur_title = groups[-1]["title"] or ""
                 is_plain = bool(cur_title and _NOMENCLATURE_PLAIN_GROUP_RE.fullmatch(cur_title))
                 desc_md = _format_nomenclature_desc(right_boxes)
@@ -942,6 +1101,9 @@ def _extract_pdf_nomenclature_groups(
                 if sym_md and desc_md:
                     groups[-1]["entries"].append([sym_md, desc_md])
             elif right_boxes and not left_boxes and groups[-1]["entries"]:
+                raw_cont_joined = " ".join(b.text for b in right_boxes)
+                if _LEGACY_SYMBOL_GARBLE_RE.search(raw_cont_joined):
+                    raw_garble_hits += 1
                 cont_desc = _format_nomenclature_desc(right_boxes)
                 if cont_desc:
                     prev_desc = groups[-1]["entries"][-1][1]
@@ -950,12 +1112,145 @@ def _extract_pdf_nomenclature_groups(
                     else:
                         groups[-1]["entries"][-1][1] = f"{prev_desc} {cont_desc}".strip()
 
+    nonempty = [g for g in groups if g["entries"]]
+    total_rows = sum(len(g["entries"]) for g in nonempty)
+    if raw_garble_hits >= 2 and total_rows > 0 and (raw_garble_hits / total_rows) >= 0.10:
+        # PDF text layer uses legacy non-Unicode math/symbol fonts; abort PDF-text overwrite.
+        return []
+    return nonempty
+
+
+def _is_nomenclature_prose_break(line: str) -> bool:
+    """True when a line is normal running body prose rather than a Nomenclature entry."""
+    s = line.strip()
+    if not s or s.startswith(("#", "|", "<", "-", "*", "$")):
+        return False
+    if _NOMENCLATURE_SUBGROUP_RE.fullmatch(s):
+        return False
+    if re.search(r"\$_\s*\{[^}]+\}\$", s):
+        return False
+    math_spans = len(re.findall(r"\$[^$\n]+\$", s))
+    unit_parens = len(re.findall(r"\([A-Za-z0-9/·•⋅μ°%\-\^<> ]{1,20}\)", s))
+    if math_spans >= 3 or unit_parens >= 3:
+        return False
+    # Never misclassify short 'Sym  description' two-space-separated rows as prose.
+    if re.match(r"^[A-Za-z0-9_\\^]{1,6}\s{2,}\S", s):
+        return False
+    words = s.split()
+    # Lowercase multi-letter start with >= 8 words is an unmistakable continuation sentence (e.g. 'of He and ...').
+    if re.match(r"^[a-z]{2,}\b", s) and len(words) >= 8:
+        return True
+    # Multi-sentence or long prose paragraph.
+    if len(s) >= 110 and len(words) >= 16 and (". " in s or s.endswith(".")):
+        return True
+    return False
+
+
+def _is_vlm_nomenclature_div_content(inner_lines: list[str]) -> bool:
+    """True when a <div class="mineru-algorithm"> block holds Nomenclature entries (e.g. split 2nd column)."""
+    nonblank = [ln.strip() for ln in inner_lines if ln.strip()]
+    if len(nonblank) < 4:
+        return False
+    if any(_NOMENCLATURE_SUBGROUP_RE.fullmatch(s) for s in nonblank):
+        return True
+    entry_like = 0
+    for s in nonblank:
+        if (
+            re.match(r"^\$[^$\n]{1,36}\$\s+\S", s)
+            or re.match(r"^[A-Za-z][A-Za-z0-9,._-]{0,6}\s+[a-zA-Z(“\"‘]", s)
+            or re.match(r"^[–\-*]\s+[a-z]", s)
+        ):
+            entry_like += 1
+    return entry_like >= max(4, int(len(nonblank) * 0.6))
+
+
+def _format_vlm_nomenclature_desc(desc: str) -> str:
+    """Normalize inline spacing and superscripts in VLM-extracted Nomenclature descriptions."""
+    s = _sanitize_legacy_control_chars(desc).strip()
+    s = re.sub(r"\(\s*\$([^$\n]+)\$\s*\)", r"($\1$)", s)
+    s = re.sub(r"\s{2,}", " ", s)
+    s = s.replace("mol⁻¹", "mol$^{-1}$").replace("m³", "m$^3$").replace("m⁶", "m$^6$").replace("mole²", "mole$^2$")
+    return s.replace("|", r"\|").strip()
+
+
+def _parse_vlm_nomenclature_groups(raw_lines: list[str]) -> list[dict[str, Any]]:
+    """Parse MinerU VLM Nomenclature lines (including split multi-entry lines) into clean GFM table groups."""
+    expanded: list[str] = []
+    # Split concatenated entries like '... $B_{ii} = B$ $B_{ij}$  second virial...' where a pure symbol $...$
+    # (without '=' / '\neq' / '/') is followed by 2+ spaces and a description word.
+    split_re = re.compile(
+        r"(?<=\S)\s+(\$(?:[^$=\n/]|\\(?:bar|overline|hat|dot|tilde|vec|Delta|Omega|varepsilon|theta|lambda|mu|pi|rho|sigma|psi|mathrm|text))+\$)(?=\s{2,}[A-Za-z“\"‘'(])"
+    )
+    for ln in raw_lines:
+        st = ln.strip()
+        if not st or st.lower().startswith("<div") or st.lower() == "</div>":
+            continue
+        # Insert newline before each mid-line entry symbol that does not contain '=', '\neq', or '/'.
+        def _split_entry(mm: re.Match[str]) -> str:
+            if st[: mm.start()].rstrip().endswith(","):
+                return mm.group(0)
+            sym_tok = mm.group(1)
+            if any(bad in sym_tok for bad in ("=", r"\neq", "/", "+")) or len(sym_tok) > 36:
+                return mm.group(0)
+            return "\n" + sym_tok
+
+        piece = split_re.sub(_split_entry, st)
+        for sub in piece.splitlines():
+            sub_s = sub.strip()
+            if sub_s:
+                expanded.append(sub_s)
+
+    groups: list[dict[str, Any]] = [{"title": None, "entries": []}]
+    for st in expanded:
+        if _NOMENCLATURE_SUBGROUP_RE.fullmatch(st):
+            groups.append({"title": st, "entries": []})
+            continue
+        cur_title = groups[-1]["title"] or ""
+        is_plain = bool(cur_title and _NOMENCLATURE_PLAIN_GROUP_RE.fullmatch(cur_title))
+
+        sym = ""
+        desc = ""
+        # Case 1: 'B,  $B_{ii}$  description...'
+        m_pair = re.match(r"^([A-Za-z])\s*,\s*(\$[^$\n]{1,36}\$)\s+(.+)$", st)
+        if m_pair:
+            inner = m_pair.group(2).strip("$").strip()
+            sym = f"${m_pair.group(1)}, {inner}$"
+            desc = m_pair.group(3)
+        else:
+            # Case 2: '$sym$  description...'
+            m_math = re.match(r"^(\$[^$\n]{1,42}\$)\s+(.+)$", st)
+            if m_math:
+                raw_sym = m_math.group(1)
+                desc = m_math.group(2)
+                if is_plain and re.fullmatch(r"\$\s*\^\s*\{\s*\\wedge\s*\}\s*\$", raw_sym):
+                    sym = "`^`"
+                else:
+                    sym = raw_sym
+            else:
+                # Case 3: Plain leading symbol token + description (e.g. 'Z compressibility factor', '* reduced...')
+                m_plain = re.match(r"^(\S+)\s+(.+)$", st)
+                if not m_plain:
+                    continue
+                tok, desc = m_plain.group(1), m_plain.group(2)
+                if is_plain:
+                    sym = r"\*" if tok == "*" else tok.replace("|", r"\|")
+                elif re.fullmatch(r"[A-Za-z]", tok):
+                    sym = f"${tok}$"
+                else:
+                    sym = tok.replace("|", r"\|")
+
+        sym = _sanitize_legacy_control_chars(sym).strip()
+        desc_fmt = _format_vlm_nomenclature_desc(desc)
+        if sym and desc_fmt:
+            groups[-1]["entries"].append([sym, desc_fmt])
+
     return [g for g in groups if g["entries"]]
 
 
 def _reconstruct_nomenclature_section(
     lines: list[str],
     pages: dict[int, dict[str, Any]] | None,
+    prose_loss_warnings: list[dict[str, Any]] | None = None,
 ) -> tuple[list[str], int]:
     """Reconstruct flattened Nomenclature sections (headed by `#` or plain line) into clean GFM tables."""
     if not pages:
@@ -991,11 +1286,52 @@ def _reconstruct_nomenclature_section(
     if sec_start is None:
         return lines, 0
 
+    # Check if MinerU emitted a split 2nd-column Nomenclature <div class="mineru-algorithm"> right BEFORE `## Nomenclature`.
+    block_start = sec_start
+    preceding_div_lines: list[str] = []
+    if sec_end_override is None:
+        probe = sec_start - 1
+        while probe >= 0 and not lines[probe].strip():
+            probe -= 1
+        if probe >= 0 and lines[probe].strip().lower() == "</div>":
+            div_end = probe
+            div_open = div_end - 1
+            while div_open >= 0 and not lines[div_open].strip().lower().startswith("<div"):
+                div_open -= 1
+            if div_open >= 0 and "mineru-algorithm" in lines[div_open].lower():
+                candidate_inner = lines[div_open + 1 : div_end]
+                if _is_vlm_nomenclature_div_content(candidate_inner):
+                    block_start = div_open
+                    preceding_div_lines = candidate_inner
+
     sec_end = sec_end_override if sec_end_override is not None else len(lines)
     next_heading_text = ""
     if sec_end_override is None:
+        in_div = False
+        saw_div = False
         for idx in range(sec_start + 1, len(lines)):
             st = lines[idx].strip()
+            if st.lower().startswith("<div"):
+                in_div = True
+                saw_div = True
+                continue
+            if in_div:
+                if st.lower() == "</div>":
+                    in_div = False
+                    # Peek ahead: if next non-blank line is not another Nomenclature subgroup/div/table, stop here.
+                    nxt = idx + 1
+                    while nxt < len(lines) and not lines[nxt].strip():
+                        nxt += 1
+                    if nxt < len(lines):
+                        nxt_st = lines[nxt].strip()
+                        if not (
+                            nxt_st.lower().startswith("<div")
+                            or _NOMENCLATURE_SUBGROUP_RE.fullmatch(nxt_st)
+                            or nxt_st.startswith("|")
+                        ):
+                            sec_end = idx + 1
+                            break
+                continue
             m = re.match(r"^(#{1,4})\s+(.+?)\s*$", st)
             if m:
                 htxt = m.group(2).strip()
@@ -1008,15 +1344,21 @@ def _reconstruct_nomenclature_section(
                 sec_end = idx
                 next_heading_text = st
                 break
+            if _is_nomenclature_prose_break(st):
+                sec_end = idx
+                break
 
     section_lines = lines[sec_start + 1 : sec_end]
     raw_section_text = lines[sec_start] if sec_end_override is not None else "\n".join(section_lines)
-    has_flattened = sec_end_override is not None
+    has_flattened = sec_end_override is not None or bool(preceding_div_lines)
     nonblank_sec = [ln.strip() for ln in section_lines if ln.strip()]
     for ln in section_lines:
         s = ln.strip()
         if not s or s.startswith(("|", "-", "*", "<table", "#")):
             continue
+        if s.lower().startswith("<div"):
+            has_flattened = True
+            break
         if re.search(r"\$_\s*\{[^}]+\}\$", s):
             has_flattened = True
             break
@@ -1039,7 +1381,14 @@ def _reconstruct_nomenclature_section(
     )
     total_entries = sum(len(g["entries"]) for g in groups)
     if total_entries < 5:
-        return lines, 0
+        # Fallback: when PDF text layer is legacy-font garbled or unparseable, parse MinerU's clean VLM lines directly.
+        vlm_groups = _parse_vlm_nomenclature_groups(section_lines + preceding_div_lines)
+        vlm_total = sum(len(g["entries"]) for g in vlm_groups)
+        if vlm_total >= 5:
+            groups = vlm_groups
+            total_entries = vlm_total
+        else:
+            return lines, 0
 
     sub_hashes = "#" * min(4, heading_level + 1)
     rebuilt_sec: list[str] = [""]
@@ -1049,7 +1398,7 @@ def _reconstruct_nomenclature_section(
             rebuilt_sec.append(f"{sub_hashes} {title}")
             rebuilt_sec.append("")
             col1_hdr = title.rstrip("s") if _NOMENCLATURE_PLAIN_GROUP_RE.fullmatch(title) else "Symbol"
-            if col1_hdr.lower() == "greek symbol":
+            if col1_hdr.lower() in ("greek symbol", "subscripts/superscript", "superscripts/subscript"):
                 col1_hdr = "Symbol"
         else:
             col1_hdr = "Symbol"
@@ -1062,7 +1411,53 @@ def _reconstruct_nomenclature_section(
     rebuilt_sec.append("")
 
     header_line = lines[sec_start] if lines[sec_start].strip().startswith("#") else "## Nomenclature"
-    new_lines = lines[:sec_start] + [header_line] + rebuilt_sec + lines[sec_end:]
+    nomen_block = [header_line] + rebuilt_sec
+
+    # If this Nomenclature box floated mid-sentence (e.g. Elsevier boxed Nomenclature inside Section 1),
+    # rejoin the interrupted sentence and place Nomenclature cleanly right before the next section heading!
+    prefix_lines = list(lines[:block_start])
+    suffix_lines = list(lines[sec_end:])
+    prev_nb = len(prefix_lines) - 1
+    while prev_nb >= 0 and not prefix_lines[prev_nb].strip():
+        prev_nb -= 1
+    next_nb = 0
+    while next_nb < len(suffix_lines) and not suffix_lines[next_nb].strip():
+        next_nb += 1
+    if (
+        prev_nb >= 0
+        and next_nb < len(suffix_lines)
+        and not prefix_lines[prev_nb].strip().startswith(("#", "|", "![", "$$"))
+        and not re.search(r"[.?!:。？！：;]\s*$", prefix_lines[prev_nb].strip())
+        and re.match(r"^[a-z]{2,}\b", suffix_lines[next_nb].strip())
+    ):
+        joined = prefix_lines[prev_nb].rstrip() + " " + suffix_lines[next_nb].lstrip()
+        merged_body = prefix_lines[:prev_nb] + [joined] + suffix_lines[next_nb + 1 :]
+        # Insert unified Nomenclature right before the next markdown heading (end of interrupted section).
+        insert_at: int | None = None
+        for j in range(prev_nb + 1, len(merged_body)):
+            if re.match(r"^#{1,4}\s+\S", merged_body[j].strip()):
+                insert_at = j
+                break
+        if insert_at is not None:
+            new_lines = merged_body[:insert_at] + [""] + nomen_block + merged_body[insert_at:]
+        else:
+            new_lines = merged_body + [""] + nomen_block
+        return new_lines, total_entries
+
+    new_lines = prefix_lines + nomen_block + suffix_lines
+    # Hard prose-loss interlock: never allow Nomenclature reconstruction to swallow body prose!
+    before_prose = _count_body_prose_words(lines)
+    after_prose = _count_body_prose_words(new_lines)
+    if before_prose >= 40 and (before_prose - after_prose) >= 25:
+        if prose_loss_warnings is not None:
+            prose_loss_warnings.append(
+                {
+                    "stage": "nomenclature_reconstruct",
+                    "lostWords": before_prose - after_prose,
+                    "action": "aborted_overwrite_to_preserve_prose",
+                }
+            )
+        return lines, 0
     return new_lines, total_entries
 
 
@@ -1111,12 +1506,38 @@ def clean_and_audit_markdown_text(
             t_idx += 1
         lines = table_rebuilt
 
-    # 0b. Reconstruct Nomenclature, repair table unit superscripts, and fix orphan subscripts.
+    # 0b. Sanitize legacy control bytes, reconstruct Nomenclature, repair table unit superscripts, and fix orphan subscripts.
+    initial_prose_words = _count_body_prose_words(lines)
+    prose_loss_warnings: list[dict[str, Any]] = []
     reconstructed_nomenclature_entries = 0
     repaired_table_unit_superscripts = 0
     repaired_orphan_subscripts = 0
+    repaired_garbled_eq_tags: list[dict[str, Any]] = []
+    garbled_eq_tag_warnings: list[dict[str, Any]] = []
     if apply_fixes:
-        lines, reconstructed_nomenclature_entries = _reconstruct_nomenclature_section(lines, pages)
+        lines = [_sanitize_legacy_control_chars(ln) for ln in lines]
+        # Repair broken legacy scientific exponent splits like `$b = 0.204 \times 10^{-}$ 0<sup>-7</sup>is`
+        lines = [
+            _BROKEN_SCI_EXP_RE.sub(lambda m: f"{m.group(1)}^{{-{m.group(2)}}}$ ", ln)
+            for ln in lines
+        ]
+        # Repair standalone legacy Elsevier garbled equation tags `ð5Þ` -> `(5)` before detached-tag pass.
+        for g_idx, ln in enumerate(lines):
+            m_geq = _GARBLED_EQ_TAG_RE.fullmatch(ln.strip())
+            if m_geq:
+                lines[g_idx] = f"({m_geq.group(1)})"
+                repaired_garbled_eq_tags.append(
+                    {"line": g_idx + 1, "from": ln.strip(), "to": f"({m_geq.group(1)})"}
+                )
+        lines, reconstructed_nomenclature_entries = _reconstruct_nomenclature_section(
+            lines, pages, prose_loss_warnings=prose_loss_warnings
+        )
+    else:
+        for g_idx, ln in enumerate(lines):
+            m_geq = _GARBLED_EQ_TAG_RE.fullmatch(ln.strip())
+            if m_geq:
+                garbled_eq_tag_warnings.append({"line": g_idx + 1, "raw": ln.strip(), "tag": m_geq.group(1)})
+    if apply_fixes:
         in_code_fence = False
         fixed_orphan_lines: list[str] = []
         for ln in lines:
@@ -1436,6 +1857,25 @@ def clean_and_audit_markdown_text(
                         matched_bi = None
                         break
                     matched_bi = bi
+        # Also match an untagged display math block immediately BELOW a detached `(N)` (e.g. reordered Eq. (5) tag).
+        if matched_bi is None:
+            below_cands = [
+                (bi, b)
+                for bi, b in enumerate(display_blocks)
+                if b["tag"] is None and 0 < b["start"] - idx <= 12
+            ]
+            if len(below_cands) == 1:
+                bi_b, _blk_b = below_cands[0]
+                prev_num = next(
+                    (int(display_blocks[k]["tag"]) for k in range(bi_b - 1, -1, -1) if (display_blocks[k]["tag"] or "").isdigit()),
+                    None,
+                )
+                next_num = next(
+                    (int(display_blocks[k]["tag"]) for k in range(bi_b + 1, len(display_blocks)) if (display_blocks[k]["tag"] or "").isdigit()),
+                    None,
+                )
+                if (prev_num is None or prev_num < num_val) and (next_num is None or num_val < next_num):
+                    matched_bi = bi_b
         if matched_bi is not None and apply_fixes:
             blk = display_blocks[matched_bi]
             target_line = blk["end"] - 1
@@ -1654,6 +2094,29 @@ def clean_and_audit_markdown_text(
                             {"line": idx + 1, "found": m_chem.group(0).strip(), "pdfHint": f"{base}{digit}"}
                         )
 
+    katex_syntax_errors = _audit_katex_syntax(lines)
+    final_prose_words = _count_body_prose_words(lines)
+    prose_retention_ratio = (
+        round(final_prose_words / initial_prose_words, 4)
+        if initial_prose_words > 0
+        else 1.0
+    )
+    if initial_prose_words >= 100 and prose_retention_ratio < 0.98:
+        prose_loss_warnings.append(
+            {
+                "stage": "overall_clean",
+                "beforeWords": initial_prose_words,
+                "afterWords": final_prose_words,
+                "retentionRatio": prose_retention_ratio,
+            }
+        )
+    # Catch any remaining standalone garbled equation tags after fixes.
+    if apply_fixes:
+        for g_idx, ln in enumerate(lines):
+            m_geq = _GARBLED_EQ_TAG_RE.fullmatch(ln.strip())
+            if m_geq:
+                garbled_eq_tag_warnings.append({"line": g_idx + 1, "raw": ln.strip(), "tag": m_geq.group(1)})
+
     cleaned_written = False
     if apply_fixes:
         new_text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).rstrip() + "\n"
@@ -1673,9 +2136,14 @@ def clean_and_audit_markdown_text(
         "repairedNumericRanges": repaired_numeric_ranges if apply_fixes else [],
         "droppedNumericRangeDashes": [] if apply_fixes else repaired_numeric_ranges,
         "repairedEquationTags": repaired_eq_tags,
+        "repairedGarbledEquationTags": repaired_garbled_eq_tags,
+        "garbledEquationTags": garbled_eq_tag_warnings,
         "repairedMultiTagEquations": repaired_multi_tags,
         "multiTagEquations": multi_tag_warnings,
         "detachedEquationNumbers": detached_warnings,
+        "katexSyntaxErrors": katex_syntax_errors,
+        "proseRetentionRatio": prose_retention_ratio,
+        "proseLossWarnings": prose_loss_warnings,
         "repairedHeadings": repaired_headings,
         "repairedGarbledCaptions": repaired_garbled_captions,
         "repairedTableCaptions": repaired_table_captions,

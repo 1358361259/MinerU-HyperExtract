@@ -1804,6 +1804,181 @@ class PrecisionFigureExtractorTests(unittest.TestCase):
             "FIG. 2. Computational domain and boundary conditions of the TPMS HX.",
         )
 
+    def test_39_subletter_figures_vlm_nomenclature_and_prose_preservation(self) -> None:
+        # 1. Separate sub-numbered captions (Fig. 8a / Fig. 8b) must stay distinct end-to-end.
+        self.assertEqual(self.ex.normalize_label("Fig. 8a."), "Figure 8a")
+        self.assertEqual(self.ex.normalize_label("Fig. 8b."), "Figure 8b")
+        self.assertEqual(self.ex.caption_label("Fig. 8a. Viscosity of argon at low T."), "Figure 8a")
+        self.assertEqual(self.ex.caption_label("Fig. 8b. Viscosity of argon at high T."), "Figure 8b")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cd = root / "figure_crops"
+            cd.mkdir()
+            c8a = cd / "figure-8a-p9.png"
+            c8b = cd / "figure-8b-p9.png"
+            Image.new("RGB", (80, 60), (220, 230, 240)).save(c8a)
+            Image.new("RGB", (80, 60), (240, 230, 220)).save(c8b)
+
+            loaded = self.ex.load_existing_figure_crops(root)
+            self.assertEqual([f["label"] for f in loaded], ["Figure 8a", "Figure 8b"])
+
+            md_path = root / "paper.md"
+            md_path.write_text(
+                "## 1. Introduction\n\n"
+                "Recently, El-Genk and Tournier [1] have shown that binary mixtures\n\n"
+                '<div class="mineru-algorithm" style="white-space: pre-wrap; font-family:monospace;">\n'
+                "$V_{ii}^{*}$  characteristic molar volume ( $m^{3}/mole$ ),  $V_{ii}^{*} = V^{*}$ $V_{ij}^{*}$  interaction molar volume ( $m^{3}/mole$ ),  $i \\neq j$\n\n"
+                "Greek symbols\n\n"
+                " $\\mu$  dynamic viscosity (Pa s)\n\n"
+                "Subscripts/Superscripts\n\n"
+                " $^{\\wedge}$  molar property (per mole)\n\n"
+                "* reduced, critical or “pseudo-critical”\n"
+                "</div>\n\n"
+                "## Nomenclature\n\n"
+                '<div class="mineru-algorithm" style="white-space: pre-wrap; font-family:monospace;">\n'
+                "$A_{\\mu}$  coefficient used in viscosity correlation\n"
+                " $A_{12}^{*}$  ratio of collision integrals,  $A_{12}^{*} = \\Omega^{(2,2)*}/\\Omega^{(1,1)*}$\n"
+                "B,  $B_{ii}$  second virial coefficient (mole/m³),  $B_{ii} = B$ $B_{ij}$  interaction coefficient (mole/m³),  $i \\neq j$\n"
+                " $\\hat{C}_{P}$  specific heat capacity at constant pressure (J/mole K)\n"
+                " $\\hat{H}$  molar enthalpy (J/mole)\n"
+                "</div>\n\n"
+                "of He and the heavier gases of Krypton (Kr) and Xenon (Xe) have higher heat transfer coefficients.\n\n"
+                "At the pressures and temperatures of interest in space power systems, dilute gas theory may not be accurate.\n\n"
+                "## 2. Theory\n\n"
+                "The constant $b = 0.204 \\times 10^{-7}$ at 25 \x03C and \x0478.5 \x03C.\n\n"
+                "![](images/raw8a.jpg)\n\n"
+                "Fig. 8a. Viscosity of argon at low temperature.\n\n"
+                "![](images/raw8b.jpg)\n\n"
+                "Fig. 8b. Viscosity of argon at high temperature.\n",
+                encoding="utf-8",
+            )
+            rw = self.ex.rewrite_mineru_markdown(md_path, loaded, strip_remaining_raw_images=True)
+            self.assertTrue(rw["placementAudit"]["ok"], rw["placementAudit"])
+            self.assertEqual(rw["placementAudit"]["placedCount"], 2)
+
+            # Simulate legacy Elsevier non-Unicode PDF text layer (control bytes + Mojibake) in Nomenclature.
+            garbled_pages = {
+                2: {
+                    "number": 2,
+                    "width": 890.0,
+                    "height": 1190.0,
+                    "texts": [
+                        self.tb(64, 118, 88, 15, "Nomenclature"),
+                        self.tb(64, 154, 10, 15, "A"),
+                        self.tb(74, 152, 5, 10, "\x03"),
+                        self.tb(118, 154, 220, 15, "ratio of collision integrals, A¼ Xð2;2Þ\x03=Xð1;1Þ\x03"),
+                        self.tb(64, 174, 10, 15, "B"),
+                        self.tb(118, 174, 210, 15, "second virial interaction coefficient, i 5 j"),
+                        self.tb(64, 194, 10, 15, "C"),
+                        self.tb(74, 192, 6, 10, "^"),
+                        self.tb(118, 194, 200, 15, "specific heat capacity"),
+                        self.tb(64, 214, 10, 15, "H"),
+                        self.tb(74, 212, 6, 10, "^"),
+                        self.tb(118, 214, 180, 15, "molar enthalpy"),
+                        self.tb(64, 234, 10, 15, "U"),
+                        self.tb(74, 232, 6, 10, "^"),
+                        self.tb(118, 234, 180, 15, "molar internal energy"),
+                    ],
+                    "images": [],
+                }
+            }
+            audit = self.ex.clean_and_audit_markdown_text(md_path, garbled_pages, apply_fixes=True)
+            out = md_path.read_text(encoding="utf-8")
+
+            # Figure 8a and Figure 8b both preserved with exact labels.
+            self.assertIn("![Figure 8a](figure_crops/figure-8a-p9.png)", out)
+            self.assertIn("![Figure 8b](figure_crops/figure-8b-p9.png)", out)
+            # Introduction continuation prose preserved and rejoined seamlessly!
+            self.assertIn("binary mixtures of He and the heavier gases of Krypton (Kr)", out)
+            self.assertIn("At the pressures and temperatures of interest in space power systems", out)
+            # Legacy control bytes repaired cleanly (degree sign and minus sign).
+            self.assertIn("25 °C and -78.5 °C", out)
+            self.assertNotIn("\x03", out)
+            self.assertNotIn("\x04", out)
+            # Nomenclature built from clean VLM entries (no Mojibake, no invalid KaTeX, unified groups).
+            self.assertGreaterEqual(audit["reconstructedNomenclatureEntries"], 10)
+            self.assertIn("| $B, B_{ii}$ | second virial coefficient (mole/m$^3$), $B_{ii} = B$ |", out)
+            self.assertIn("| $A_{12}^{*}$ | ratio of collision integrals, $A_{12}^{*} = \\Omega^{(2,2)*}/\\Omega^{(1,1)*}$ |", out)
+            self.assertIn("### Greek symbols", out)
+            self.assertIn("### Subscripts/Superscripts", out)
+            self.assertIn("| `^` | molar property (per mole) |", out)
+            self.assertIn("| \\* | reduced, critical or “pseudo-critical” |", out)
+            self.assertNotIn("mineru-algorithm", out)
+            self.assertNotIn("ð2;2Þ", out)
+            self.assertNotIn("$C^_", out)
+
+    def test_40_qa_summary_katex_gate_garbled_eq_and_prose_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. KaTeX syntax gate detects invalid ^_, empty ^{}, unbalanced braces, and unclosed $.
+            bad_md = root / "bad.md"
+            bad_md.write_text(
+                "# Paper\n\n"
+                "Valid $a^2 + b_1 = c$ and currency $100 ok.\n\n"
+                "Broken caret $C^_{P}$ and empty $A^{}$ and braces $\\frac{1{2}$ here.\n\n"
+                "Unclosed math $x + y = z here.\n\n"
+                "ð5Þ\n",
+                encoding="utf-8",
+            )
+            audit_readonly = self.ex.clean_and_audit_markdown_text(bad_md, None, apply_fixes=False)
+            self.assertGreaterEqual(len(audit_readonly["katexSyntaxErrors"]), 4)
+            self.assertEqual(len(audit_readonly["garbledEquationTags"]), 1)
+            self.assertEqual(audit_readonly["garbledEquationTags"][0]["tag"], "5")
+
+            # 2. Auto-repair converts `ð5Þ` -> `(5)` and attaches to untagged equation below,
+            #    and repairs broken scientific exponent `$b = 0.204 \times 10^{-}$ 0<sup>-7</sup>`.
+            fix_md = root / "fix.md"
+            fix_md.write_text(
+                "## 4.1 Viscosity\n\n"
+                "$$\n\\Delta \\mu^* = 0.221 \\rho_r.\\tag{4}\n$$\n\n"
+                "Critical viscosity:\n\n"
+                "ð5Þ\n\n"
+                "The constant $b = 0 . 2 0 4 \\times 1 0 ^ { - }$ 0<sup>\x047</sup>is determined from data.\n\n"
+                "$$\n\\mu_{\\mathrm{cr}}^* = b \\frac{\\sqrt{M T_{\\mathrm{cr}}}}{V_{\\mathrm{cr}}^{2/3}}.\n$$\n\n"
+                "$$\n\\mu = \\mu^o + \\Delta \\mu.\\tag{6}\n$$\n",
+                encoding="utf-8",
+            )
+            audit_fix = self.ex.clean_and_audit_markdown_text(fix_md, None, apply_fixes=True)
+            out_fix = fix_md.read_text(encoding="utf-8")
+            self.assertEqual(audit_fix["katexSyntaxErrors"], [])
+            self.assertEqual(audit_fix["garbledEquationTags"], [])
+            self.assertEqual(len(audit_fix["repairedGarbledEquationTags"]), 1)
+            self.assertEqual(len(audit_fix["repairedEquationTags"]), 1)
+            self.assertEqual(audit_fix["proseRetentionRatio"], 1.0)
+            self.assertEqual(audit_fix["proseLossWarnings"], [])
+            self.assertIn(r"\tag{5}", out_fix)
+            self.assertIn("1 0 ^{-7}$ is determined", out_fix)
+            self.assertNotIn("ð5Þ", out_fix)
+
+            # 3. build_qa_summary aggregates red-light issues concisely.
+            qa_bad = self.ex.build_qa_summary(
+                {
+                    "missingCount": 0,
+                    "figures": [
+                        {"label": "Figure 1", "pageNumber": 3, "confidence": 0.65, "warnings": ["low contrast"]},
+                        {"label": "Figure 2", "pageNumber": 4, "confidence": 0.95, "warnings": []},
+                    ],
+                    "markdownRewrite": {"placementAudit": {"ok": True}},
+                    "textAudit": audit_readonly,
+                }
+            )
+            self.assertFalse(qa_bad["ok"])
+            self.assertGreaterEqual(qa_bad["needsReviewCount"], 6)
+            self.assertEqual(len(qa_bad["flaggedFigures"]), 1)
+            self.assertEqual(qa_bad["flaggedFigures"][0]["label"], "Figure 1")
+
+            qa_good = self.ex.build_qa_summary(
+                {
+                    "missingCount": 0,
+                    "figures": [{"label": "Figure 2", "pageNumber": 4, "confidence": 0.95, "warnings": []}],
+                    "markdownRewrite": {"placementAudit": {"ok": True}},
+                    "textAudit": audit_fix,
+                }
+            )
+            self.assertTrue(qa_good["ok"])
+            self.assertEqual(qa_good["needsReviewCount"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

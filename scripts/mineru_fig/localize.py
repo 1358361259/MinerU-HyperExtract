@@ -68,7 +68,13 @@ def is_page_furniture(rect: Rect, page: dict[str, Any]) -> bool:
 def is_caption_text_box(box: TextBox, target: Target) -> bool:
     if target.caption_box and intersect_area(box.rect, target.caption_box) > 0:
         return True
-    return target.label.lower() in normalize_label(box.text).lower()
+    norm_box = normalize_label(box.text)
+    return bool(
+        re.search(
+            rf"(?i)(?<![A-Za-z0-9]){re.escape(target.label)}(?![A-Za-z0-9])",
+            norm_box,
+        )
+    )
 
 
 def is_paragraph_like_box(box: TextBox, rect: Rect) -> bool:

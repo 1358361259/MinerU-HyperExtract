@@ -1032,6 +1032,8 @@ def _finalize_one(
         elif payload.get("status") not in ("ok", "no_figures"):
             exit_code = 2
 
+        payload["qaSummary"] = epf.build_qa_summary(payload)
+
         if save_json:
             json_path = Path(payload["cropDir"]) / "figures.json"
             json_path.parent.mkdir(parents=True, exist_ok=True)

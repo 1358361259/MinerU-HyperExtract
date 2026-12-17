@@ -160,9 +160,85 @@ from mineru_fig.targets import (  # noqa: E402,F401
 
 _CROP_NAME_PAT = re.compile(
     r"^(extended-data-figure|supplementary-figure|appendix-figure|figure)-"
-    r"(?:([a-z])-(\d+)|([a-z]?\d+))(?:-cont(\d*))?-p(\d+)(?:-(\d+))?$",
+    r"(?:([a-z])-(\d+)|([a-z]?\d+))([a-z]?)(?:-cont(\d*))?-p(\d+)(?:-(\d+))?$",
     re.I,
 )
+
+
+def build_qa_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """Build a compact triage summary spotlighting only items that need human/agent review."""
+    figures = payload.get("figures") or []
+    flagged_figures: list[dict[str, Any]] = []
+    for f in figures:
+        if not isinstance(f, dict):
+            continue
+        conf = f.get("confidence")
+        warns = [str(w) for w in (f.get("warnings") or []) if w]
+        low_conf = isinstance(conf, (int, float)) and conf < 0.72
+        if low_conf or warns:
+            flagged_figures.append(
+                {
+                    "label": f.get("label"),
+                    "page": f.get("pageNumber") or f.get("captionPageNumber"),
+                    "confidence": conf,
+                    "warnings": warns,
+                }
+            )
+
+    placement = (payload.get("markdownRewrite") or {}).get("placementAudit") or {}
+    placement_issues: list[str] = []
+    if placement and not placement.get("ok", True):
+        for key in ("unplacedLabels", "duplicateLabels", "misplacedLabels"):
+            vals = placement.get(key) or []
+            if vals:
+                placement_issues.append(f"{key}={vals}")
+        for key in ("residualRawImages", "orphanSubpanelLines", "residualChartLegendLines"):
+            cnt = int(placement.get(key) or 0)
+            if cnt > 0:
+                placement_issues.append(f"{key}={cnt}")
+
+    ta = payload.get("textAudit") or {}
+    katex_errs = ta.get("katexSyntaxErrors") or []
+    detached_eqs = ta.get("detachedEquationNumbers") or []
+    garbled_tags = ta.get("garbledEquationTags") or []
+    prose_warns = ta.get("proseLossWarnings") or []
+    prose_ratio = ta.get("proseRetentionRatio", 1.0)
+    missing_cnt = int(payload.get("missingCount") or 0)
+    low_conf_figs = [
+        ff
+        for ff in flagged_figures
+        if isinstance(ff.get("confidence"), (int, float)) and ff["confidence"] < 0.72
+    ]
+
+    needs_review = (
+        missing_cnt
+        + len(placement_issues)
+        + len(katex_errs)
+        + len(detached_eqs)
+        + len(garbled_tags)
+        + len(prose_warns)
+        + len(low_conf_figs)
+    )
+    ok = (
+        missing_cnt == 0
+        and not placement_issues
+        and not katex_errs
+        and not detached_eqs
+        and not garbled_tags
+        and not prose_warns
+    )
+    return {
+        "ok": ok,
+        "needsReviewCount": needs_review,
+        "missingFigures": missing_cnt,
+        "placementIssues": placement_issues,
+        "flaggedFigures": flagged_figures[:20],
+        "katexSyntaxErrors": katex_errs[:20],
+        "detachedEquations": detached_eqs[:20],
+        "garbledEquationTags": garbled_tags[:20],
+        "proseRetentionRatio": prose_ratio,
+        "proseLossWarnings": prose_warns,
+    }
 
 
 def load_existing_figure_crops(out_dir: Path) -> list[dict[str, Any]]:
@@ -195,16 +271,17 @@ def load_existing_figure_crops(out_dir: Path) -> list[dict[str, Any]]:
         if not m:
             continue
         kind = m.group(1).lower()
+        sub_letter = (m.group(5) or "").lower()
         if m.group(2) and m.group(3):
-            num = f"{m.group(2).upper()}.{m.group(3)}"
+            num = f"{m.group(2).upper()}.{m.group(3)}{sub_letter}"
         else:
-            num = m.group(4).upper()
+            num = f"{m.group(4).upper()}{sub_letter}"
         if "-cont" in png.stem.lower():
-            cont_num = int(m.group(5)) if (m.group(5) and m.group(5).isdigit()) else 1
+            cont_num = int(m.group(6)) if (m.group(6) and m.group(6).isdigit()) else 1
             cont = " (continued)" if cont_num <= 1 else f" (continued {cont_num})"
         else:
             cont = ""
-        page_str = m.group(6)
+        page_str = m.group(7)
         if kind == "extended-data-figure":
             label = f"Extended Data Figure {num}{cont}"
         elif kind == "supplementary-figure":
@@ -834,6 +911,8 @@ def main(argv: list[str] | None = None) -> int:
             payload["pruneSkippedReason"] = (
                 f"{'; '.join(reasons)}; pass --force-prune to clean anyway."
             )
+
+    payload["qaSummary"] = build_qa_summary(payload)
 
     exit_code = 0
     if do_rewrite and payload.get("figures") and not placement_ok:

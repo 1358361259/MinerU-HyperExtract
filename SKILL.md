@@ -1,5 +1,5 @@
 ---
-name: MinerU HyperExtract
+name: mineru-hyperextract
 description: >
   MinerU HyperExtract — High-concurrency academic PDF & document extraction pipeline for `mineru-open-api`. Convert PDFs, scanned documents, images, Office files (DOC/DOCX/PPT/PPTX/XLS/XLSX), and web pages into clean Markdown, HTML, LaTeX, or DOCX, AND extract publication-grade 500-DPI academic PDF figures directly from source PDFs with `scripts/mineru_pipeline.py` & `scripts/extract_pdf_figures.py` (fixing split multi-panel crops, missing vector/framed/cross-page figures, caption misplacement, and Markdown artifacts).
   Use when asked to convert PDF/Office/web docs to Markdown, parse academic papers with tables/formulas/figures, OCR scanned documents, or accurately crop figures from PDFs.
@@ -44,10 +44,11 @@ Default final output stays completely clean: `*.md` + `figure_crops/*.png` + `fi
 ## 3. Verification & Quality Gate
 
 After `run`, `finalize`, or `extract_pdf_figures.py` completes:
-1. Check exit code `0`, **`status == "ok"`** (or `"no_figures"`), **`missingCount == 0`**, and **`markdownRewrite.placementAudit.ok == true`** (zero unplaced, duplicate, misplaced, residual raw images, orphan `(a)/(b)` lines, or leaked legend lines).
-2. Inspect `textAudit` (when `--no-clean-md` is not set):
-   - If `detachedEquationNumbers` lists any `cropPath` (e.g. `figure_crops/missing_eq_30_p6.png` where cloud VLM omitted a wide equation body), read that image via `read_file` alongside `pdfTextSnippet`, transcribe `$$ ... \tag{N} $$` into the Markdown replacing `(N)`, and delete the temporary `missing_eq_*.png`.
-   - Briefly mention any remaining `truncatedHeadings` or `suspectedDroppedSubscripts`.
+1. Inspect **`qaSummary`** first (1-glance triage): verify exit code `0`, **`status == "ok"`** (or `"no_figures"`), **`qaSummary.ok == true`**, and **`qaSummary.needsReviewCount == 0`** (covers `missingFigures == 0`, `placementIssues == []`, `katexSyntaxErrors == []`, `detachedEquations == []`, `garbledEquationTags == []`, `proseRetentionRatio >= 0.98`, `proseLossWarnings == []`, and any low-confidence `flaggedFigures`).
+2. If `qaSummary` flags any items:
+   - For `detachedEquations` listing a `cropPath` (e.g. `figure_crops/missing_eq_30_p6.png` where cloud VLM omitted a wide equation body), read that image via `read_file` alongside `pdfTextSnippet`, transcribe `$$ ... \tag{N} $$` into the Markdown replacing `(N)`, and delete the temporary `missing_eq_*.png`.
+   - For `katexSyntaxErrors`, `garbledEquationTags`, or `proseLossWarnings`, jump directly to the reported line numbers and fix; for fast local re-runs after rule/text tweaks without re-calling cloud, pass `--keep-md-backup`.
+   - Briefly mention any remaining `truncatedHeadings` or `suspectedDroppedSubscripts` in `textAudit`.
 3. On failure (`rc == 2`), intermediates are kept automatically — report failing labels or re-run with `--overlay-sheet`.
 4. Run full regression suites anytime (sandboxed):
    ```powershell

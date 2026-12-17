@@ -301,7 +301,7 @@ def normalize_label(raw: str) -> str:
         cleaned = re.sub(r"\s*\(\s*(?:continued|cont\.?|续)[.:]?(?:\s+\d+)?\s*\)\s*[.:：]?\s*$", "", cleaned, flags=re.I).strip()
 
     zh_match = re.match(
-        rf"^(补充|附录|附)?图\s*({_FIG_NUM_TOKEN})[A-Za-z]?$",
+        rf"^(补充|附录|附)?图\s*({_FIG_NUM_TOKEN})([A-Za-z]?)$",
         cleaned,
         re.I,
     )
@@ -313,20 +313,22 @@ def normalize_label(raw: str) -> str:
             prefix = "Supplementary "
         else:
             prefix = ""
-        return f"{prefix}Figure {_normalize_figure_num_token(zh_match.group(2))}{cont_suffix}".strip()
+        sub_letter = (zh_match.group(3) or "").lower()
+        return f"{prefix}Figure {_normalize_figure_num_token(zh_match.group(2))}{sub_letter}{cont_suffix}".strip()
 
     text = re.sub(r"(?i)\bfig(?:ure)?[.,]?\s*", "Figure ", cleaned)
     text = re.sub(r"(?i)^extended data figure", "Extended Data Figure", text)
     text = re.sub(r"(?i)^supplementary figure", "Supplementary Figure", text)
     text = re.sub(r"(?i)^appendix figure", "Appendix Figure", text)
     match = re.match(
-        rf"(?i)^(Extended Data |Supplementary |Appendix )?Figure\s+({_FIG_NUM_TOKEN})[A-Za-z]?",
+        rf"(?i)^(Extended Data |Supplementary |Appendix )?Figure\s+({_FIG_NUM_TOKEN})([A-Za-z]?)(?![A-Za-z0-9])",
         text,
     )
     if not match:
         return f"{text}{cont_suffix}".strip()
     prefix = match.group(1) or ""
-    return f"{prefix}Figure {_normalize_figure_num_token(match.group(2))}{cont_suffix}".strip()
+    sub_letter = (match.group(3) or "").lower()
+    return f"{prefix}Figure {_normalize_figure_num_token(match.group(2))}{sub_letter}{cont_suffix}".strip()
 
 
 def label_namespace(label: str) -> str:
@@ -412,8 +414,8 @@ def markdown_caption_label(line: str) -> str:
     if _HTML_SUB_SUP_PATTERN.search(stripped) and len(_HTML_SUB_SUP_PATTERN.findall(stripped)) >= 6:
         plain = re.sub(r"\s+", " ", _strip_html_sub_sup(stripped)).strip()
         m_mid = re.search(
-            rf"((?:Extended\s+Data\s+|Supplementary\s+|Appendix\s+)?Fig(?:ure)?\.?\s*{_FIG_NUM_TOKEN}|"
-            rf"(?:补充|附录|附)?图\s*{_FIG_NUM_TOKEN})\s*(?:\.(?!\d)|:|：)",
+            rf"((?:Extended\s+Data\s+|Supplementary\s+|Appendix\s+)?Fig(?:ure)?\.?\s*{_FIG_NUM_TOKEN}[A-Za-z]?|"
+            rf"(?:补充|附录|附)?图\s*{_FIG_NUM_TOKEN}[A-Za-z]?)\s*(?:\.(?!\d)|:|：)",
             plain,
             re.I,
         )
@@ -425,13 +427,14 @@ def markdown_caption_label(line: str) -> str:
 def normalize_manifest_label(raw: str) -> str:
     text = re.sub(r"\s+", " ", _strip_html_sub_sup(raw).strip())
     match = re.match(
-        r"(?i)^fig(?:ure)?[-_\s]*(?:([A-Za-z])[-.\s]*(\d+)|([A-Za-z]?\d+))[A-Za-z]?$",
+        r"(?i)^fig(?:ure)?[-_\s]*(?:([A-Za-z])[-.\s]*(\d+)|([A-Za-z]?\d+))([A-Za-z]?)$",
         text,
     )
     if match:
+        sub_letter = (match.group(4) or "").lower()
         if match.group(1) and match.group(2):
-            return f"Figure {match.group(1).upper()}.{match.group(2)}"
-        return f"Figure {match.group(3).upper()}"
+            return f"Figure {match.group(1).upper()}.{match.group(2)}{sub_letter}"
+        return f"Figure {match.group(3).upper()}{sub_letter}"
     return normalize_label(text)
 
 
